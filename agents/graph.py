@@ -10,11 +10,11 @@ reads/writes the keys it owns.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypedDict
 
 import numpy as np
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error
 from langgraph.graph import StateGraph, END
 
@@ -47,19 +47,18 @@ def node_preprocess(state: PipelineState) -> PipelineState:
     X_train, X_test, y_train, y_test = train_test_split(
         state["X"], state["y"], test_size=0.2, random_state=42
     )
-    scaler = StandardScaler()
-    X_train = scaler.fit_transform(X_train)
-    X_test = scaler.transform(X_test)
     return {**state, "X_train": X_train, "X_test": X_test,
             "y_train": y_train, "y_test": y_test}
 
 
 def node_compete(state: PipelineState) -> PipelineState:
-    proposals = []
-    for model_type in CANDIDATE_MODELS:
+    def train_candidate(model_type: str) -> dict[str, Any]:
         agent = BaseModelAgent(model_type)
         proposal = agent.propose_and_train(state["X_train"], state["y_train"])
-        proposals.append(proposal.to_dict())
+        return proposal.to_dict()
+
+    with ThreadPoolExecutor(max_workers=len(CANDIDATE_MODELS)) as executor:
+        proposals = list(executor.map(train_candidate, CANDIDATE_MODELS))
     return {**state, "proposals": proposals}
 
 

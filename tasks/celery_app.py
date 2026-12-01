@@ -12,10 +12,9 @@ import os
 import datetime as dt
 
 from celery import Celery
-from sklearn.datasets import fetch_california_housing, load_diabetes
-import pandas as pd
 
 from agents.graph import run_pipeline
+from data.datasets import DATASETS
 from db.models import SessionLocal, ExperimentRun, init_db
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
@@ -26,32 +25,6 @@ celery_app.conf.task_always_eager = ALWAYS_EAGER
 celery_app.conf.task_serializer = "json"
 celery_app.conf.result_serializer = "json"
 celery_app.conf.accept_content = ["json"]
-
-_ABALONE_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "abalone.csv")
-_ABALONE_COLUMNS = ["sex", "length", "diameter", "height", "whole_weight",
-                     "shucked_weight", "viscera_weight", "shell_weight", "rings"]
-
-
-def _load_abalone():
-    df = pd.read_csv(_ABALONE_PATH, header=None, names=_ABALONE_COLUMNS)
-    df = pd.get_dummies(df, columns=["sex"], drop_first=True)
-    y = df.pop("rings").to_numpy(dtype=float)
-    X = df.to_numpy(dtype=float)
-
-    class _Bunch:
-        pass
-
-    bunch = _Bunch()
-    bunch.data = X
-    bunch.target = y
-    return bunch
-
-
-DATASETS = {
-    "california_housing": fetch_california_housing,
-    "diabetes": load_diabetes,
-    "abalone": _load_abalone,
-}
 
 
 @celery_app.task(bind=True, name="tasks.run_automl")

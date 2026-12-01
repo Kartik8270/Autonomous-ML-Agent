@@ -12,16 +12,8 @@ import argparse
 import json
 import time
 
-from sklearn.datasets import fetch_california_housing, load_diabetes
-
 from agents.graph import run_pipeline
-from tasks.celery_app import _load_abalone
-
-DATASETS = {
-    "california_housing": fetch_california_housing,
-    "diabetes": load_diabetes,
-    "abalone": _load_abalone,
-}
+from data.datasets import DATASETS
 
 
 def main():

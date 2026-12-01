@@ -1,10 +1,10 @@
 # Autonomous Multi-Agent AutoML Platform
 
-An agent-driven AutoML system for regression tasks. A set of model agents compete against each other using cross-validated scoring, a judge agent selects the strongest candidate, and an Optuna-based tuning stage refines its hyperparameters. The whole pipeline is orchestrated with LangGraph and served through a FastAPI backend, with Celery and Redis handling distributed training runs and PostgreSQL tracking experiment history.
+An agent-driven AutoML system for regression tasks. A set of model agents compete against each other using cross-validated scoring, a judge agent selects the strongest candidate, and an Optuna-based tuning stage refines its hyperparameters. The whole pipeline is orchestrated with LangGraph and served through a FastAPI backend, with Celery and Redis handling distributed training runs and PostgreSQL tracking experiment history. Candidate model cross-validation runs concurrently; each fold fits its own preprocessing pipeline to prevent validation leakage.
 
 ## Overview
 
-Predicting a continuous target well usually means trying more than one model family and comparing them fairly rather than betting on a single algorithm up front. This project automates that process: it trains five different regression models in parallel under identical cross-validation conditions, scores them on both accuracy and stability, and only then spends compute on hyperparameter search for whichever model actually performed best.
+Predicting a continuous target well usually means trying more than one model family and comparing them fairly rather than betting on a single algorithm up front. This project automates that process: it evaluates five different regression models concurrently under identical cross-validation conditions, scores them on both accuracy and stability, and only then spends compute on hyperparameter search for whichever model actually performed best.
 
 ## Architecture
 
@@ -15,7 +15,7 @@ Client --> FastAPI (/train) --> Celery task --> LangGraph pipeline
                                                      |
                                           preprocess -> compete (5 model
                                           agents, 5-fold CV) -> judge
-                                          (weighted scoring) -> tune
+                                          (Ollama / weighted fallback) -> tune
                                           (Optuna TPE) -> evaluate -> report
 ```
 
@@ -66,6 +66,18 @@ docker compose exec postgres psql -U automl -d automl -c "SELECT task_id, status
 docker compose exec redis redis-cli ping
 ```
 
+### Focused checks
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The judge test sends a mocked Ollama response through the Ollama Python
+client's HTTP path and verifies the selected model. It does not require an
+Ollama server or pulled model; live inference was not available in the
+validation environment. For live inference, start Ollama and pull the
+configured model (default `llama3`) before running the pipeline.
+
 ## Results
 
 ### Abalone (real-world biological data, 30 Optuna trials)
@@ -73,8 +85,10 @@ docker compose exec redis redis-cli ping
 | Stage | Model | RMSE |
 |---|---|---|
 | Best of 5 competing agents (5-fold CV) | Gradient Boosting | 2.14 (+/- 0.11) |
-| Held-out test set, untuned | Gradient Boosting | 2.26 |
-| Held-out test set, Optuna-tuned | Gradient Boosting | 2.25 |
+| Held-out test set, untuned | Gradient Boosting | 2.253 |
+| Held-out test set, Optuna-tuned | Gradient Boosting | 2.262 |
+
+For this run, tuning did not improve held-out test RMSE (a 0.40% regression). Optuna selects parameters using training-set cross-validation, so a lower CV score does not guarantee a better score on unseen test data.
 
 Full cross-validation leaderboard:
 
@@ -104,39 +118,46 @@ Full cross-validation leaderboard:
 | Gradient Boosting | 61.09 | 3.04 |
 | XGBoost | 63.76 | 3.12 |
 
-### Friedman1 (synthetic nonlinear benchmark, 30 Optuna trials)
+### Friedman1 (synthetic nonlinear benchmark, 1-trial smoke run)
 
 | Stage | Model | RMSE |
 |---|---|---|
-| Best of 5 competing agents (5-fold CV) | LightGBM | 1.42 (+/- 0.04) |
-| Held-out test set, untuned | LightGBM | 1.37 |
-| Held-out test set, Optuna-tuned | LightGBM | 1.33 |
+| Best of 5 competing agents (5-fold CV) | LightGBM | 1.416 (+/- 0.025) |
+| Held-out test set, untuned | LightGBM | 1.367 |
+| Held-out test set, Optuna-tuned | LightGBM | 1.534 |
+
+This validation used only one Optuna trial, so it is a smoke test rather than
+a full-search benchmark. The tuned model's test RMSE was 12.23% worse than
+the untuned baseline.
 
 ### Notes on the results
 
-On near-linear data such as the diabetes dataset, a linear model already generalizes well, so tuning provides little additional benefit over the untuned baseline. On the abalone dataset, which has mild real-world nonlinearity, tuning gives a small but measurable improvement once the right model family has been chosen. On the synthetic Friedman1 benchmark, which is built specifically to contain nonlinear feature interactions, tuning produces a clearer gain of about 2.85 percent.
+On near-linear data such as the diabetes dataset, a linear model already generalizes well, so tuning provides little additional benefit over the untuned baseline. The measured abalone run and the one-trial Friedman1 smoke run both show that tuning can fail to improve held-out performance, even when the selected model family is reasonable. Friedman1 is generated reproducibly with 2,000 samples, 10 features, noise 1.0, and random seed 42.
 
-Across all three datasets, the model selection step accounts for most of the performance difference: ElasticNet only wins on the near-linear dataset, while tree-based models outperform it by a wide margin everywhere else. Tuning helps further, but how much depends heavily on how nonlinear the underlying data is.
+Cross-validation results guide model selection and tuning, but the held-out test set is the measure of generalization; neither model selection nor hyperparameter tuning guarantees a test-set gain.
 
 ## Project Structure
 
 ```
 agents/
   model_agents.py   competing model agents (Random Forest, Gradient Boosting, ElasticNet, XGBoost, LightGBM)
-  judge.py          judge agent: weighted scoring and model selection
+  judge.py          judge agent: Ollama selection with weighted fallback
   graph.py          LangGraph StateGraph orchestrating the full pipeline
 api/
   main.py           FastAPI service
 tasks/
-  celery_app.py     Celery task and dataset loaders
+  celery_app.py     Celery task and pipeline execution
 tools/
   optuna_tuner.py   Optuna search spaces and tuning logic
+data/
+  datasets.py       Shared loaders for built-in, CSV, and synthetic datasets
+  abalone.csv       abalone dataset
 db/
   models.py         SQLAlchemy models and database session management
 scripts/
   run_local.py      local end-to-end pipeline runner, no external infrastructure required
-data/
-  abalone.csv       abalone dataset
+tests/
+  ...               focused checks for datasets, concurrency, preprocessing, and judge
 Dockerfile
 docker-compose.yml
 requirements.txt

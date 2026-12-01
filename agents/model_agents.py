@@ -13,27 +13,34 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from sklearn.base import BaseEstimator
 from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
 from sklearn.linear_model import ElasticNet
 from sklearn.model_selection import KFold, cross_val_score
-from sklearn.metrics import mean_squared_error
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 import lightgbm as lgb
 import xgboost as xgb
 
 MODEL_REGISTRY = {
     "random_forest": lambda: RandomForestRegressor(
-        n_estimators=200, random_state=42, n_jobs=-1
+        n_estimators=200, random_state=42, n_jobs=1
     ),
     "gradient_boost": lambda: GradientBoostingRegressor(random_state=42),
     "elastic_net": lambda: ElasticNet(alpha=0.5, l1_ratio=0.5, random_state=42),
     "xgboost": lambda: xgb.XGBRegressor(
         n_estimators=300, learning_rate=0.05, max_depth=6,
-        random_state=42, n_jobs=-1, verbosity=0,
+        random_state=42, n_jobs=1, verbosity=0,
     ),
     "lightgbm": lambda: lgb.LGBMRegressor(
-        n_estimators=300, learning_rate=0.05, random_state=42, verbosity=-1
+        n_estimators=300, learning_rate=0.05, random_state=42, n_jobs=1,
+        verbosity=-1
     ),
 }
+
+
+def make_model_pipeline(model: BaseEstimator) -> Pipeline:
+    return Pipeline([("scaler", StandardScaler()), ("model", model)])
 
 
 @dataclass
@@ -72,7 +79,8 @@ class BaseModelAgent:
             model = MODEL_REGISTRY[self.model_type]()
             kf = KFold(n_splits=self.cv_folds, shuffle=True, random_state=42)
             neg_mse_scores = cross_val_score(
-                model, X, y, cv=kf, scoring="neg_mean_squared_error", n_jobs=-1
+                make_model_pipeline(model), X, y, cv=kf,
+                scoring="neg_mean_squared_error", n_jobs=1,
             )
             rmse_scores = np.sqrt(-neg_mse_scores)
             elapsed = time.time() - start
@@ -92,10 +100,14 @@ class BaseModelAgent:
                 error=str(exc),
             )
 
-    def fit_full(self, X: np.ndarray, y: np.ndarray, params: dict | None = None):
+    def fit_full(
+        self, X: np.ndarray, y: np.ndarray,
+        params: dict[str, Any] | None = None,
+    ) -> Pipeline:
         """Fit the model on the full training data, optionally with overridden params."""
         model = MODEL_REGISTRY[self.model_type]()
         if params:
             model.set_params(**{k: v for k, v in params.items() if k in model.get_params()})
-        model.fit(X, y)
-        return model
+        pipeline = make_model_pipeline(model)
+        pipeline.fit(X, y)
+        return pipeline
