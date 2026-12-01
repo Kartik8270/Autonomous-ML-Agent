@@ -141,7 +141,3 @@ Dockerfile
 docker-compose.yml
 requirements.txt
 ```
-
-## License
-
-MIT
